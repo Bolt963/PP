@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Agile Poker Planning</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        .card {
+            transition: transform 0.2s ease-in-out, box-shadow 0.2s ease-in-out;
+        }
+        .card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+        }
+        .card.selected {
+            transform: translateY(-5px) scale(1.05);
+            box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.5);
+            border-color: rgba(59, 130, 246, 1);
+        }
+        .card-back {
+            background: linear-gradient(45deg, #60a5fa, #3b82f6);
+        }
+        .player-vote-card {
+            width: 80px;
+            height: 120px;
+        }
+        .revealed .card-inner {
+            transform: rotateY(180deg);
+        }
+        .card-inner {
+            transition: transform 0.6s;
+            transform-style: preserve-3d;
+        }
+        .card-front, .card-back {
+            -webkit-backface-visibility: hidden;
+            backface-visibility: hidden;
+        }
+        .card-front {
+            transform: rotateY(180deg);
+        }
+    </style>
+</head>
+<body class="bg-gray-100 text-gray-800">
+
+    <div id="app" class="container mx-auto p-4 md:p-8 max-w-4xl">
+        <h1 class="text-3xl md:text-4xl font-bold text-center mb-6 text-gray-900">Agile Poker Planning</h1>
+
+        <!-- Initial View: Create or Join Session -->
+        <div id="initial-view" class="text-center bg-white p-8 rounded-xl shadow-lg">
+            <h2 class="text-2xl font-semibold mb-6">Welcome!</h2>
+            <button id="create-session-btn" class="bg-blue-500 hover:bg-blue-600 text-white font-bold py-3 px-6 rounded-lg text-lg transition duration-300">Create New Session</button>
+        </div>
+
+        <!-- Main App View -->
+        <div id="main-app-view" class="hidden">
+            <!-- Session Info -->
+            <div id="session-info" class="mb-6 bg-white p-4 rounded-lg shadow-md flex flex-col md:flex-row items-center justify-between">
+                <p class="text-lg">Session ID: <strong id="session-id-display" class="text-blue-600"></strong></p>
+                <div class="mt-2 md:mt-0">
+                    <input type="text" id="session-link" class="border rounded-l-lg p-2 bg-gray-50" readonly>
+                    <button id="copy-link-btn" class="bg-gray-200 hover:bg-gray-300 text-gray-700 font-semibold py-2 px-4 rounded-r-lg transition duration-300">Copy Link</button>
+                </div>
+                 <p class="text-sm text-gray-500 mt-2 md:mt-0">Your User ID: <span id="user-id-display" class="font-mono"></span></p>
+            </div>
+
+            <!-- Players/Votes Display -->
+            <div id="players-area" class="mb-6">
+                <h2 class="text-2xl font-semibold mb-4 text-center">Players</h2>
+                <div id="players-grid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+                    <!-- Player cards will be injected here -->
+                </div>
+            </div>
+
+            <!-- Voting Cards -->
+            <div id="voting-area">
+                <h2 class="text-2xl font-semibold mb-4 text-center">Choose your card</h2>
+                <div id="cards-container" class="flex flex-wrap justify-center gap-3 md:gap-4">
+                    <!-- Voting cards will be injected here -->
+                </div>
+            </div>
+
+            <!-- Moderator Controls -->
+            <div id="moderator-controls" class="text-center mt-8">
+                <button id="reveal-cards-btn" class="bg-green-500 hover:bg-green-600 text-white font-bold py-3 px-8 rounded-lg text-lg transition duration-300 mx-2">Reveal Cards</button>
+                <button id="new-round-btn" class="bg-red-500 hover:bg-red-600 text-white font-bold py-3 px-8 rounded-lg text-lg transition duration-300 mx-2">New Round</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Firebase -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, setDoc, onSnapshot, updateDoc, collection } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // --- Firebase Configuration ---
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : { apiKey: "YOUR_API_KEY", authDomain: "YOUR_AUTH_DOMAIN", projectId: "YOUR_PROJECT_ID" };
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'agile-poker-default';
+
+        // --- Initialize Firebase ---
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        const auth = getAuth(app);
+
+        // --- App State ---
+        let currentSessionId = null;
+        let currentUserId = null;
+        let isModerator = false;
+        let unsubscribeSession = null;
+
+        // --- UI Elements ---
+        const initialView = document.getElementById('initial-view');
+        const mainAppView = document.getElementById('main-app-view');
+        const createSessionBtn = document.getElementById('create-session-btn');
+        const sessionIdDisplay = document.getElementById('session-id-display');
+        const sessionLinkInput = document.getElementById('session-link');
+        const copyLinkBtn = document.getElementById('copy-link-btn');
+        const userIdDisplay = document.getElementById('user-id-display');
+        const playersGrid = document.getElementById('players-grid');
+        const cardsContainer = document.getElementById('cards-container');
+        const moderatorControls = document.getElementById('moderator-controls');
+        const revealCardsBtn = document.getElementById('reveal-cards-btn');
+        const newRoundBtn = document.getElementById('new-round-btn');
+        
+        const fibonacciCards = ['0', '1', '2', '3', '5', '8', '13', '21', '?'];
+
+        // --- Authentication ---
+        onAuthStateChanged(auth, async (user) => {
+            if (user) {
+                currentUserId = user.uid;
+                userIdDisplay.textContent = currentUserId;
+                console.log("User authenticated with ID:", currentUserId);
+                await checkUrlForSession();
+            } else {
+                console.log("No user signed in. Signing in anonymously.");
+                try {
+                    if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                        await signInWithCustomToken(auth, __initial_auth_token);
+                    } else {
+                        await signInAnonymously(auth);
+                    }
+                } catch (error) {
+                    console.error("Error during sign-in:", error);
+                    // Using a custom modal or a less intrusive notification would be better than alert.
+                    // For this example, we'll keep it simple.
+                    console.error("Could not connect to the service. Please refresh the page.");
+                }
+            }
+        });
+
+        // --- Core Logic ---
+
+        /**
+         * Checks the URL for a session ID on page load.
+         * If a session ID is present, the user joins that session.
+         */
+        async function checkUrlForSession() {
+            const params = new URLSearchParams(window.location.search);
+            const sessionId = params.get('session');
+            if (sessionId) {
+                await joinSession(sessionId);
+            }
+        }
+
+        /**
+         * Creates a new planning session.
+         */
+        createSessionBtn.addEventListener('click', async () => {
+            isModerator = true;
+            const sessionId = generateSessionId();
+            const sessionRef = doc(db, `artifacts/${appId}/public/data/poker-sessions`, sessionId);
+            
+            const initialSessionData = {
+                moderatorId: currentUserId,
+                players: {},
+                cardsRevealed: false,
+                createdAt: new Date()
+            };
+
+            await setDoc(sessionRef, initialSessionData);
+            
+            // The following line was causing a SecurityError in the sandboxed environment.
+            // It's not essential for functionality, as the shareable link is displayed in the UI.
+            // history.pushState(null, '', `?session=${sessionId}`);
+            
+            await joinSession(sessionId);
+        });
+
+        /**
+         * Joins an existing session.
+         * @param {string} sessionId - The ID of the session to join.
+         */
+        async function joinSession(sessionId) {
+            currentSessionId = sessionId;
+            const sessionRef = doc(db, `artifacts/${appId}/public/data/poker-sessions`, sessionId);
+            
+            // Unsubscribe from any previous session listener
+            if (unsubscribeSession) {
+                unsubscribeSession();
+            }
+
+            unsubscribeSession = onSnapshot(sessionRef, async (docSnap) => {
+                if (docSnap.exists()) {
+                    const sessionData = docSnap.data();
+                    
+                    // Check if current user is the moderator
+                    isModerator = sessionData.moderatorId === currentUserId;
+
+                    // Add player to session if not already present
+                    if (currentUserId && !sessionData.players[currentUserId]) {
+                        await updateDoc(sessionRef, {
+                            [`players.${currentUserId}`]: { vote: null, hasVoted: false }
+                        });
+                        // No need to re-render here, the snapshot will trigger it again.
+                    } else {
+                       renderUI(sessionData);
+                    }
+                } else {
+                    console.error("Session not found!");
+                    // Using a custom modal or a less intrusive notification would be better than alert.
+                    console.error("Session not found. You will be redirected to the home page.");
+                    window.location.search = '';
+                }
+            }, (error) => {
+                console.error("Error listening to session:", error);
+            });
+        }
+
+        /**
+         * Renders the entire application UI based on the current session state.
+         * @param {object} sessionData - The data for the current session.
+         */
+        function renderUI(sessionData) {
+            // Switch views
+            initialView.classList.add('hidden');
+            mainAppView.classList.remove('hidden');
+
+            // Update session info
+            sessionIdDisplay.textContent = currentSessionId;
+            const link = `${window.location.origin}${window.location.pathname}?session=${currentSessionId}`;
+            sessionLinkInput.value = link;
+
+            // Show/hide moderator controls
+            moderatorControls.style.display = isModerator ? 'block' : 'none';
+
+            // Render player cards
+            renderPlayers(sessionData.players, sessionData.cardsRevealed);
+
+            // Render voting cards
+            if(currentUserId && sessionData.players[currentUserId]) {
+                renderVotingCards(sessionData.players[currentUserId].vote);
+            }
+        }
+
+        /**
+         * Renders the grid of players and their votes.
+         * @param {object} players - The players object from the session data.
+         * @param {boolean} cardsRevealed - Whether the cards are revealed.
+         */
+        function renderPlayers(players, cardsRevealed) {
+            playersGrid.innerHTML = '';
+            for (const playerId in players) {
+                const player = players[playerId];
+                const playerCard = document.createElement('div');
+                playerCard.className = 'flex flex-col items-center';
+
+                const voteCardContainer = document.createElement('div');
+                voteCardContainer.className = `player-vote-card relative perspective-1000 ${cardsRevealed ? 'revealed' : ''}`;
+                
+                const cardInner = document.createElement('div');
+                cardInner.className = 'card-inner relative w-full h-full';
+
+                // Card Back (Visible before reveal)
+                const cardBack = document.createElement('div');
+                cardBack.className = 'card-back absolute w-full h-full rounded-lg flex items-center justify-center text-white font-bold text-2xl shadow-md';
+                if (player.hasVoted) {
+                    cardBack.innerHTML = '✓';
+                    cardBack.classList.add('bg-green-500');
+                } else {
+                    cardBack.innerHTML = '?';
+                    cardBack.classList.add('bg-gray-400');
+                }
+
+                // Card Front (Visible after reveal)
+                const cardFront = document.createElement('div');
+                cardFront.className = 'card-front absolute w-full h-full rounded-lg flex items-center justify-center bg-white border-2 border-gray-300 shadow-md';
+                cardFront.innerHTML = `<span class="text-3xl font-bold">${player.vote || ''}</span>`;
+
+                cardInner.appendChild(cardBack);
+                cardInner.appendChild(cardFront);
+                voteCardContainer.appendChild(cardInner);
+                playerCard.appendChild(voteCardContainer);
+
+                const playerName = document.createElement('p');
+                playerName.className = 'mt-2 text-sm text-gray-600 truncate w-20 text-center';
+                playerName.textContent = playerId === currentUserId ? 'You' : `Player ${playerId.substring(0, 5)}...`;
+                if (playerId === currentUserId) {
+                    playerName.classList.add('font-bold');
+                }
+                playerCard.appendChild(playerName);
+                
+                playersGrid.appendChild(playerCard);
+            }
+        }
+
+        /**
+         * Renders the clickable voting cards for the current user.
+         * @param {string|null} selectedVote - The currently selected vote value.
+         */
+        function renderVotingCards(selectedVote) {
+            cardsContainer.innerHTML = '';
+            fibonacciCards.forEach(value => {
+                const card = document.createElement('button');
+                card.className = 'card w-20 h-28 bg-white rounded-lg shadow-md flex items-center justify-center text-2xl font-bold border-2 border-transparent';
+                card.textContent = value;
+                card.dataset.value = value;
+
+                if (value === selectedVote) {
+                    card.classList.add('selected');
+                }
+
+                card.addEventListener('click', () => handleVote(value));
+                cardsContainer.appendChild(card);
+            });
+        }
+
+        /**
+         * Handles the user casting a vote.
+         * @param {string} voteValue - The value of the card clicked.
+         */
+        async function handleVote(voteValue) {
+            if (!currentSessionId || !currentUserId) return;
+            const sessionRef = doc(db, `artifacts/${appId}/public/data/poker-sessions`, currentSessionId);
+            await updateDoc(sessionRef, {
+                [`players.${currentUserId}.vote`]: voteValue,
+                [`players.${currentUserId}.hasVoted`]: true
+            });
+        }
+
+        /**
+         * Reveals all cards. (Moderator only)
+         */
+        revealCardsBtn.addEventListener('click', async () => {
+            if (!isModerator) return;
+            const sessionRef = doc(db, `artifacts/${appId}/public/data/poker-sessions`, currentSessionId);
+            await updateDoc(sessionRef, { cardsRevealed: true });
+        });
+
+        /**
+         * Starts a new voting round. (Moderator only)
+         */
+        newRoundBtn.addEventListener('click', async () => {
+            if (!isModerator) return;
+            const sessionRef = doc(db, `artifacts/${appId}/public/data/poker-sessions`, currentSessionId);
+            const docSnap = await getDoc(sessionRef);
+            if(docSnap.exists()) {
+                const players = docSnap.data().players;
+                const resetPlayers = {};
+                for (const playerId in players) {
+                    resetPlayers[playerId] = { vote: null, hasVoted: false };
+                }
+                await updateDoc(sessionRef, {
+                    players: resetPlayers,
+                    cardsRevealed: false
+                });
+            }
+        });
+
+        /**
+         * Copies the session link to the clipboard.
+         */
+        copyLinkBtn.addEventListener('click', () => {
+            sessionLinkInput.select();
+            document.execCommand('copy');
+            copyLinkBtn.textContent = 'Copied!';
+            setTimeout(() => { copyLinkBtn.textContent = 'Copy Link'; }, 2000);
+        });
+
+        /**
+         * Generates a random ID for the session.
+         */
+        function generateSessionId() {
+            return Math.random().toString(36).substring(2, 8).toUpperCase();
+        }
+    </script>
+</body>
+</html>
